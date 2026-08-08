@@ -6885,6 +6885,11 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                 DynamicPrintConfig config;
                 Semver             file_version;
                 En3mfType          en_3mf_file_type = En3mfType::From_BBS;
+                // Orca: when importing geometry only, still read the project config from the archive
+                // so the print settings stored in the 3mf can be applied as per-object overrides.
+                LoadStrategy file_strategy = strategy;
+                if (load_model && !load_config)
+                    file_strategy = file_strategy | LoadStrategy::LoadConfig;
                 {
                     DynamicPrintConfig config_loaded;
 
@@ -6894,7 +6899,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                     std::vector<Preset *>     project_presets;
                     // BBS: backup & restore
                     q->skip_thumbnail_invalid = true;
-                    model = Slic3r::Model::read_from_archive(path.string(), &config_loaded, &config_substitutions, en_3mf_file_type, strategy, &plate_data, &project_presets,
+                    model = Slic3r::Model::read_from_archive(path.string(), &config_loaded, &config_substitutions, en_3mf_file_type, file_strategy, &plate_data, &project_presets,
                                                              &file_version,
                                                              [this, &dlg, real_filename, &progress_percent, &file_percent, stage_percent, INPUT_FILES_RATIO, total_files, i,
                                                               &is_user_cancel](int import_stage, int current, int total, bool &cancel) {
@@ -7117,6 +7122,25 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 
                                 if (has_extruder) { model_volume->config.set("extruder", extruder_id); }
                             }
+                        }
+                    }
+
+                    // Orca: when importing geometry only, keep the print settings of the 3mf by applying
+                    // them to the imported objects as per-object overrides. Only settings that are valid
+                    // per-object options and that differ from the current print preset are stored, and
+                    // per-object settings already present in the 3mf take precedence.
+                    if (load_model && !load_config && !config_loaded.empty()) {
+                        const DynamicPrintConfig &print_config = printer_technology == ptFFF ?
+                                                                 wxGetApp().preset_bundle->prints.get_edited_preset().config :
+                                                                 wxGetApp().preset_bundle->sla_prints.get_edited_preset().config;
+                        const std::vector<std::string> object_options = SettingsFactory::get_options(false);
+                        const std::set<std::string> object_option_set(object_options.begin(), object_options.end());
+                        for (const std::string &opt_key : config_loaded.diff(print_config)) {
+                            if (object_option_set.find(opt_key) == object_option_set.end())
+                                continue;
+                            for (ModelObject *model_object : model.objects)
+                                if (!model_object->config.has(opt_key))
+                                    model_object->config.set_key_value(opt_key, config_loaded.option(opt_key)->clone());
                         }
                     }
 
